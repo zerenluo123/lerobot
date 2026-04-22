@@ -18,6 +18,9 @@
         "project": "franka_sim",
         "disable_artifact": true
     },
+    "tensorboard": {
+        "enable": false
+    },
     "dataset": {
         "repo_id": "zerenluo/franka_sim_pick_lift_gamepad_v0",
         "root": "data/sim_pick_cube_gamepad_v2",

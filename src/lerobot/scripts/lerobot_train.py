@@ -40,6 +40,7 @@ from lerobot.common.train_utils import (
     save_checkpoint,
     update_last_checkpoint,
 )
+from lerobot.common.tensorboard_utils import TensorBoardLogger
 from lerobot.common.wandb_utils import WandBLogger
 from lerobot.configs import parser
 from lerobot.configs.train import TrainPipelineConfig
@@ -206,9 +207,11 @@ def train(cfg: TrainPipelineConfig, accelerator: "Accelerator | None" = None):
     if is_main_process:
         logging.info(pformat(cfg.to_dict()))
 
-    # Initialize wandb only on main process
+    # Initialize logging backend only on main process
     if cfg.wandb.enable and cfg.wandb.project and is_main_process:
         wandb_logger = WandBLogger(cfg)
+    elif cfg.tensorboard.enable and is_main_process:
+        wandb_logger = TensorBoardLogger(log_dir=cfg.output_dir, job_name=cfg.job_name or "train")
     else:
         wandb_logger = None
         if is_main_process:

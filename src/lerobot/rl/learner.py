@@ -66,6 +66,7 @@ from lerobot.common.train_utils import (
     save_checkpoint,
     update_last_checkpoint,
 )
+from lerobot.common.tensorboard_utils import TensorBoardLogger
 from lerobot.common.wandb_utils import WandBLogger
 from lerobot.configs import parser
 from lerobot.configs.train import TrainRLServerPipelineConfig
@@ -149,11 +150,13 @@ def train(cfg: TrainRLServerPipelineConfig, job_name: str | None = None):
     logging.info(f"Learner logging initialized, writing to {log_file}")
     logging.info(pformat(cfg.to_dict()))
 
-    # Setup WandB logging if enabled
+    # Setup logging backend
     if cfg.wandb.enable and cfg.wandb.project:
         from lerobot.common.wandb_utils import WandBLogger
 
         wandb_logger = WandBLogger(cfg)
+    elif cfg.tensorboard.enable:
+        wandb_logger = TensorBoardLogger(log_dir=cfg.output_dir, job_name=job_name)
     else:
         wandb_logger = None
         logging.info(colored("Logs will be saved locally.", "yellow", attrs=["bold"]))
@@ -178,7 +181,7 @@ def train(cfg: TrainRLServerPipelineConfig, job_name: str | None = None):
 
 def start_learner_threads(
     cfg: TrainRLServerPipelineConfig,
-    wandb_logger: WandBLogger | None,
+    wandb_logger: WandBLogger | TensorBoardLogger | None,
     shutdown_event: any,  # Event,
 ) -> None:
     """
@@ -252,7 +255,7 @@ def start_learner_threads(
 
 def add_actor_information_and_train(
     cfg: TrainRLServerPipelineConfig,
-    wandb_logger: WandBLogger | None,
+    wandb_logger: WandBLogger | TensorBoardLogger | None,
     shutdown_event: any,  # Event,
     transition_queue: Queue,
     interaction_message_queue: Queue,
@@ -1111,7 +1114,7 @@ def push_actor_policy_to_queue(parameters_queue: Queue, policy: nn.Module):
 
 
 def process_interaction_message(
-    message, interaction_step_shift: int, wandb_logger: WandBLogger | None = None
+    message, interaction_step_shift: int, wandb_logger: WandBLogger | TensorBoardLogger | None = None
 ):
     """Process a single interaction message with consistent handling."""
     message = bytes_to_python_object(message)
@@ -1171,7 +1174,7 @@ def process_transitions(
 def process_interaction_messages(
     interaction_message_queue: Queue,
     interaction_step_shift: int,
-    wandb_logger: WandBLogger | None,
+    wandb_logger: WandBLogger | TensorBoardLogger | None,
     shutdown_event: any,
 ) -> dict | None:
     """Process all available interaction messages from the queue.

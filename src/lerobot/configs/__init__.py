@@ -21,7 +21,7 @@ are intentionally NOT re-exported here to avoid circular dependencies
 Import them directly: ``from lerobot.configs.train import TrainPipelineConfig``
 """
 
-from .default import DatasetConfig, EvalConfig, PeftConfig, WandBConfig
+from .default import DatasetConfig, EvalConfig, PeftConfig, TensorBoardConfig, WandBConfig
 from .policies import PreTrainedConfig
 from .types import (
     FeatureType,
@@ -43,5 +43,6 @@ __all__ = [
     "EvalConfig",
     "PeftConfig",
     "PreTrainedConfig",
+    "TensorBoardConfig",
     "WandBConfig",
 ]
