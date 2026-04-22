@@ -77,6 +77,7 @@ from lerobot.utils.constants import ACTION, DONE, OBS_IMAGES, OBS_STATE, REWARD
 from lerobot.utils.robot_utils import precise_sleep
 from lerobot.utils.utils import log_say
 
+from .gym_sim_vis_wrapper import CameraPreviewWrapper, GripperLaserWrapper
 from .joint_observations_processor import JointVelocityProcessorStep, MotorCurrentProcessorStep
 
 logging.basicConfig(level=logging.INFO)
@@ -300,11 +301,18 @@ class RobotEnv(gym.Env):
         return self._raw_joint_positions
 
 
-def make_robot_env(cfg: HILSerlRobotEnvConfig) -> tuple[gym.Env, Any]:
+def make_robot_env(
+    cfg: HILSerlRobotEnvConfig, replay: bool = False, show_camera_preview: bool = False
+) -> tuple[gym.Env, Any]:
     """Create robot environment from configuration.
 
     Args:
         cfg: Environment configuration.
+        replay: If True, skip InputsControlWrapper (gamepad/keyboard controller)
+                since it interferes with action replay.
+        show_camera_preview: If True, add CameraPreviewWrapper to display front/wrist
+                camera feeds in cv2 windows. Should be False during RL training to avoid
+                the extra render overhead.
 
     Returns:
         Tuple of (gym environment, teleoperator device).
@@ -318,13 +326,44 @@ def make_robot_env(cfg: HILSerlRobotEnvConfig) -> tuple[gym.Env, Any]:
         use_gripper = cfg.processor.gripper.use_gripper if cfg.processor.gripper is not None else True
         gripper_penalty = cfg.processor.gripper.gripper_penalty if cfg.processor.gripper is not None else 0.0
 
-        env = gym.make(
-            f"gym_hil/{cfg.task}",
+        # Compute max_episode_steps from control_time_s if available, otherwise use gym_hil default
+        max_episode_steps = None
+        if cfg.processor.reset is not None and cfg.processor.reset.control_time_s is not None:
+            max_episode_steps = int(cfg.processor.reset.control_time_s * cfg.fps)
+            print(
+                f"[INIT ENV] control_time_s={cfg.processor.reset.control_time_s}s, fps={cfg.fps} "
+                f"→ max_episode_steps={max_episode_steps} (gym_hil default would be 100)"
+            )
+        else:
+            print("[INIT ENV] control_time_s not set, using gym_hil hardcoded max_episode_steps=100")
+
+        ee_step_size = None
+        if cfg.processor is not None and cfg.processor.ee_step_size is not None:
+            s = cfg.processor.ee_step_size
+            ee_step_size = {"x": s.x, "y": s.y, "z": s.z}
+
+        gym_kwargs = dict(
             image_obs=True,
             render_mode="human",
             use_gripper=use_gripper,
             gripper_penalty=gripper_penalty,
+            max_episode_steps=max_episode_steps,
+            ee_step_size=ee_step_size,
         )
+        if replay:
+            # During replay, skip InputsControlWrapper to avoid the
+            # gamepad/keyboard controller overriding recorded actions.
+            gym_kwargs["use_inputs_control"] = False
+        elif cfg.processor is not None and cfg.processor.controller_config_path is not None:
+            gym_kwargs["controller_config_path"] = cfg.processor.controller_config_path
+
+        env = gym.make(f"gym_hil/{cfg.task}", **gym_kwargs)
+
+        # Add laser visualization for gripper XY alignment
+        env = GripperLaserWrapper(env)
+        # Add camera preview windows only when explicitly requested (record/replay mode)
+        if show_camera_preview:
+            env = CameraPreviewWrapper(env)
 
         return env, None
 
@@ -551,6 +590,10 @@ def step_env_and_process_transition(
     terminated = terminated or processed_action_transition[TransitionKey.DONE]
     truncated = truncated or processed_action_transition[TransitionKey.TRUNCATED]
     complementary_data = processed_action_transition[TransitionKey.COMPLEMENTARY_DATA].copy()
+    # Merge info: env info as base, then action processor's info takes precedence.
+    # This is correct because for real robot, the action processor queries the teleop
+    # device directly (fresh data). For gym_hil, GymHILAdapterProcessorStep uses pop()
+    # to remove string keys, preventing stale data from overwriting env's fresh values.
     new_info = info.copy()
     new_info.update(processed_action_transition[TransitionKey.INFO])
 
@@ -658,6 +701,9 @@ def control_loop(
     episode_idx = 0
     episode_step = 0
     episode_start_time = time.perf_counter()
+    print(
+        f"[control_loop] Starting episode 1/{cfg.dataset.num_episodes_to_record} at {time.strftime('%H:%M:%S')}"
+    )
 
     while episode_idx < cfg.dataset.num_episodes_to_record:
         step_start_time = time.perf_counter()
@@ -677,6 +723,14 @@ def control_loop(
         )
         terminated = transition.get(TransitionKey.DONE, False)
         truncated = transition.get(TransitionKey.TRUNCATED, False)
+
+        # # ONLY FOR DEBUGGING: print step info and action
+        # _info = transition.get(TransitionKey.INFO, {})
+        # _interv = _info.get(TeleopEvents.IS_INTERVENTION, False)
+        # _action_to_print = transition[TransitionKey.COMPLEMENTARY_DATA].get(
+        #     "teleop_action", transition[TransitionKey.ACTION]
+        # )
+        # print(f"  step={episode_step:3d} intervention={_interv} action={_action_to_print}", flush=True)
 
         if cfg.mode == "record":
             observations = {
@@ -707,25 +761,33 @@ def control_loop(
         # Handle episode termination
         if terminated or truncated:
             episode_time = time.perf_counter() - episode_start_time
-            logging.info(
-                f"Episode ended after {episode_step} steps in {episode_time:.1f}s with reward {transition[TransitionKey.REWARD]}"
+            print(
+                f"Episode ended after {episode_step} steps in {episode_time:.1f}s "
+                f"with reward {transition[TransitionKey.REWARD]} "
+                f"({'terminated' if terminated else 'truncated'})"
             )
             episode_step = 0
             episode_idx += 1
 
             if dataset is not None:
                 if transition[TransitionKey.INFO].get(TeleopEvents.RERECORD_EPISODE, False):
-                    logging.info(f"Re-recording episode {episode_idx}")
+                    print(f"Re-recording episode {episode_idx}")
                     dataset.clear_episode_buffer()
                     episode_idx -= 1
                 else:
-                    logging.info(f"Saving episode {episode_idx}")
+                    print(f"Saving episode {episode_idx}")
                     dataset.save_episode()
 
             # Reset for new episode
             obs, info = env.reset()
             env_processor.reset()
             action_processor.reset()
+            episode_start_time = time.perf_counter()
+            if episode_idx < cfg.dataset.num_episodes_to_record:
+                print(
+                    f"[control_loop] Starting episode {episode_idx + 1}/{cfg.dataset.num_episodes_to_record} "
+                    f"at {time.strftime('%H:%M:%S')}"
+                )
 
             transition = create_transition(observation=obs, info=info)
             transition = env_processor(transition)
@@ -770,7 +832,9 @@ def replay_trajectory(
 @parser.wrap()
 def main(cfg: GymManipulatorConfig) -> None:
     """Main entry point for gym manipulator script."""
-    env, teleop_device = make_robot_env(cfg.env)
+    env, teleop_device = make_robot_env(
+        cfg.env, replay=(cfg.mode == "replay"), show_camera_preview=(cfg.mode in ("record", "replay"))
+    )
     env_processor, action_processor = make_processors(env, teleop_device, cfg.env, cfg.device)
 
     print("Environment observation space:", env.observation_space)

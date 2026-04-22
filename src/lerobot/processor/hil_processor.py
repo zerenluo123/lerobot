@@ -328,10 +328,13 @@ class GymHILAdapterProcessorStep(ProcessorStep):
         complementary_data = transition.get(TransitionKey.COMPLEMENTARY_DATA, {})
 
         if TELEOP_ACTION_KEY in info:
-            complementary_data[TELEOP_ACTION_KEY] = info[TELEOP_ACTION_KEY]
+            # Move (not copy) teleop_action from info to complementary_data.
+            # Using pop() prevents the stale string key from propagating to the
+            # next step's action processor and overwriting fresh env values.
+            complementary_data[TELEOP_ACTION_KEY] = info.pop(TELEOP_ACTION_KEY)
 
         if "is_intervention" in info:
-            info[TeleopEvents.IS_INTERVENTION] = info["is_intervention"]
+            info[TeleopEvents.IS_INTERVENTION] = info.pop("is_intervention")
 
         transition[TransitionKey.INFO] = info
         transition[TransitionKey.COMPLEMENTARY_DATA] = complementary_data

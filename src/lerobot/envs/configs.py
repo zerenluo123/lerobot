@@ -288,10 +288,20 @@ class ResetConfig:
 
 
 @dataclass
+class EEStepSizeConfig:
+    """Per-axis end-effector step size (meters per control step)."""
+
+    x: float = 0.025
+    y: float = 0.025
+    z: float = 0.025
+
+
+@dataclass
 class HILSerlProcessorConfig:
     """Configuration for environment processing pipeline."""
 
     control_mode: str = "gamepad"
+    controller_config_path: str | None = None
     observation: ObservationConfig | None = None
     image_preprocessing: ImagePreprocessingConfig | None = None
     gripper: GripperConfig | None = None
@@ -299,6 +309,7 @@ class HILSerlProcessorConfig:
     inverse_kinematics: InverseKinematicsConfig | None = None
     reward_classifier: RewardClassifierConfig | None = None
     max_gripper_pos: float | None = 100.0
+    ee_step_size: EEStepSizeConfig = field(default_factory=EEStepSizeConfig)
 
 
 @EnvConfig.register_subclass(name="gym_manipulator")
